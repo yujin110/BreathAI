@@ -191,12 +191,17 @@ export default function AccountPage() {
               <span style={{ ...S.cardTitle, color: "#BE123C" }}>회원 탈퇴</span>
             </div>
             <div style={S.cardBody}>
+              {/* 실제 동작은 AuthService.deleteMyInfo 와 같다. 계정과 내 분석 요청 이력만
+                  지우고, 업무 데이터는 작성자 연결만 끊은 채 남긴다.
+                  "모든 데이터가 삭제된다"고 적어 두면 사실과 다르다. */}
               <p style={{ fontSize: 13, color: "#6B7280", marginBottom: 16 }}>
-                계정을 탈퇴하면 모든 데이터가 삭제되며 복구할 수 없습니다.
+                탈퇴하면 계정과 내 분석 요청 이력이 지워지며 되돌릴 수 없습니다.
+                업로드한 파일, 분석 결과, 반영한 FAQ와 그 이력은 업무 기록이라 남고
+                작성자 표시만 비워집니다.
               </p>
               <button style={S.btnDanger}
                 onClick={async () => {
-                  if (!confirm("정말 탈퇴하시겠습니까? 이 작업은 되돌릴 수 없습니다.")) return;
+                  if (!confirm("정말 탈퇴하시겠습니까?\n계정과 내 분석 요청 이력이 지워집니다. 되돌릴 수 없습니다.")) return;
                   try {
                     await authApi.quit();
                     toast.success("탈퇴가 완료되었습니다.");

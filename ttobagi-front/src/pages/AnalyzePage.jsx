@@ -16,6 +16,40 @@ import { PHASES, phaseIndex, phaseLabel, unitProgressText, unitPercent, elapsedT
 // Spring의 spring.servlet.multipart.max-file-size=50MB 와 동일하게 맞춘다
 const HISTORY_SIZE = 10;
 
+// 분석 옵션은 화면을 떠나면 컴포넌트가 풀려 값이 사라진다. FAQ를 보고 돌아오면
+// 기간과 모드를 처음부터 다시 넣어야 했다. 탭을 닫으면 같이 지워지는
+// sessionStorage에 잠깐만 담아 둔다. 파일은 File 객체라 담을 수 없어
+// 파일만 다시 고르면 된다.
+const OPTIONS_KEY = "ttobagi.analyze.options";
+
+const DEFAULT_OPTIONS = {
+  periodStartDate: "",
+  periodEndDate: "",
+  isMaskingEnabled: true,
+  isTranslationEnabled: false,
+  // 계약 2절의 기본값. 비워 보내면 백엔드도 같은 값을 쓴다.
+  analysisMode: "IMPROVEMENT",
+  minClusterSize: "",
+  minSamples: "",
+};
+
+// 담아 둔 값이 깨졌거나 예전 형태여도 화면이 멈추면 안 된다.
+// 기본값 위에 아는 칸만 덮어쓰고 모르는 칸은 버린다.
+// 사생활 보호 모드에서는 읽는 것 자체가 막힐 수 있어 try로 감싼다.
+function loadOptions() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(OPTIONS_KEY) || "null");
+    if (!saved || typeof saved !== "object") return DEFAULT_OPTIONS;
+    const next = { ...DEFAULT_OPTIONS };
+    for (const key of Object.keys(DEFAULT_OPTIONS)) {
+      if (saved[key] !== undefined) next[key] = saved[key];
+    }
+    return next;
+  } catch {
+    return DEFAULT_OPTIONS;
+  }
+}
+
 // 동의어 종류별 색. 색 하나가 뜻 하나를 맡아야 글자를 읽지 않고도 구분된다.
 // FAQ 관리 목록의 키워드(파랑)·유사어(보라)와 같은 규칙을 쓴다.
 const SYNONYM_KIND = {
@@ -311,18 +345,18 @@ export default function AnalyzePage() {
   const [cancelable, setCancelable]     = useState(false);
   const [startedAt, setStartedAt]   = useState(null); // 분석 시작 시각
   const [elapsed, setElapsed]       = useState(0);    // 경과 초
-  const [options, setOptions]       = useState({
-    periodStartDate: "",
-    periodEndDate: "",
-    isMaskingEnabled: true,
-    isTranslationEnabled: false,
-    // 계약 2절의 기본값. 비워 보내면 백엔드도 같은 값을 쓴다.
-    analysisMode: "IMPROVEMENT",
-    minClusterSize: "",
-    minSamples: "",
-  });
+  const [options, setOptions]       = useState(loadOptions);
   const toast = useToast();
   const { user } = useAuth();
+
+  // 옵션이 바뀔 때마다 담아 둔다. 저장이 막혀도 화면은 그대로 쓴다.
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(OPTIONS_KEY, JSON.stringify(options));
+    } catch {
+      /* 담아 두지 못해도 이번 화면에서는 값이 그대로 남아 있다 */
+    }
+  }, [options]);
 
   // SSE 연결과 폴링 타이머를 화면을 떠날 때 반드시 정리한다.
   // 정리하지 않으면 다른 메뉴로 이동한 뒤에도 스트림과 setInterval이 계속 살아남는다.
@@ -1119,7 +1153,11 @@ export default function AnalyzePage() {
                             분석 진행 중
                             {phaseLabel(progressDetail?.phase) && ` · ${phaseLabel(progressDetail.phase)}`}
                           </span>
-                          <span style={{ fontFamily: "monospace" }}>{formatElapsed(elapsed)}</span>
+                          {/* 요청한 순간부터 센다. 아래 'AI 처리'와 달리 대기열에서 기다린
+                              시간이 들어 있어 두 숫자가 다르다. 어느 쪽인지 적어 둔다. */}
+                          <span style={{ fontFamily: "monospace" }} title="분석을 요청한 뒤 지난 시간 (대기 포함)">
+                            {formatElapsed(elapsed)}
+                          </span>
                         </div>
 
                         {/* AI가 세는 건수. 한쪽이라도 모르면 적지 않는다(계약 4절). */}
@@ -1127,8 +1165,12 @@ export default function AnalyzePage() {
                           <div style={{ marginTop: 8 }}>
                             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 4 }}>
                               <span>{unitProgressText(progressDetail)}</span>
+                              {/* AI가 보고한 값이고 대기열에서 기다린 시간은 빠져 있다
+                                  (docs/analysis-selection.md). 위 전체 경과와 다른 이유다. */}
                               {elapsedText(progressDetail) && (
-                                <span style={{ opacity: 0.7 }}>AI 경과 {elapsedText(progressDetail)}</span>
+                                <span style={{ opacity: 0.7 }} title="AI가 실제로 처리한 시간. 대기열에서 기다린 시간은 빠져 있습니다.">
+                                  AI 처리 {elapsedText(progressDetail)} · 대기 제외
+                                </span>
                               )}
                             </div>
                             {unitPercent(progressDetail) !== null && (
@@ -1214,6 +1256,14 @@ export default function AnalyzePage() {
 
               {!historyLoading && history.map((r) => {
                 const isOpen = analysisId === r.analysisId;
+                // 백엔드 상태는 PENDING에 머물러 있어도 AI가 대기열을 지나 단계를 보고하고
+                // 있으면 실제로는 돌고 있는 중이다. '대기 중'으로 두면 멈춘 것처럼 보인다.
+                // 지금 보고 있는 분석만 고칠 수 있다 — 목록 응답에는 진행 정보가 없다
+                // (api-spec-changes.md, GET /dashboard/analyze/history).
+                const phase = isOpen ? progressDetail?.phase : null;
+                const badge = (r.status === "PENDING" && phase && phase !== "QUEUED")
+                  ? { ...jobStatus("ANALYZING"), label: "진행 중" }
+                  : jobStatus(r.status);
                 return (
                   <div key={`${r.analysisId}-${r.requestedBy || ""}`}
                     onClick={() => openAnalysis(r)}
@@ -1223,8 +1273,8 @@ export default function AnalyzePage() {
                         #{r.analysisId}{isOpen && <span style={S.nowTag}>보는 중</span>}
                       </span>
                       <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <span style={{ ...S.statusTag, background: jobStatus(r.status).background, color: jobStatus(r.status).color }}>
-                          {jobStatus(r.status).label}
+                        <span style={{ ...S.statusTag, background: badge.background, color: badge.color }}>
+                          {badge.label}
                         </span>
                         {r.isMine && (
                           <button style={S.btnDeleteSm} disabled={deleting === r.analysisId}
